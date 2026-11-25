@@ -1,14 +1,23 @@
-﻿namespace TiendaRepuestos.Application.DTOs;
+namespace TiendaRepuestos.Application.DTOs;
 
 using System;
 
 /// <summary>
 /// DTO de entrada para la actualización de un repuesto existente.
+/// Permite actualizar precio, costo, categoría, stock mínimo y metadatos de mostrador.
 /// </summary>
-public class ActualizarProductoDto
-{
-    public string Nombre { get; set; } = string.Empty;
-    public string CodigoParte { get; set; } = string.Empty;
-    public decimal PrecioVenta { get; set; }
-    public Guid CategoriaId { get; set; }
-}
+public record class ActualizarProductoDto(
+    string Nombre,
+    string CodigoParte,
+    decimal PrecioVenta,
+    decimal Costo,
+    Guid CategoriaId,
+    int StockActual = 0,
+    int StockMinimo = 2,
+    string? Ubicacion = null,
+    string? MarcaRepuesto = null,
+    string? MarcaVehiculo = null,
+    string? Condicion = null,
+    string? Descripcion = null,
+    string? Origen = null
+);
