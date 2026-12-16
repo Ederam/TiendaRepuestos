@@ -1,11 +1,15 @@
 namespace TiendaRepuestos.Infrastructure.Persistence.Repositories;
 
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Linq.Expressions;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using TiendaRepuestos.Domain.Common;
 using TiendaRepuestos.Domain.Entities;
 using TiendaRepuestos.Domain.Ports;
 
@@ -14,6 +18,14 @@ using TiendaRepuestos.Domain.Ports;
 /// </summary>
 public class ProductoRepository : IProductoRepository
 {
+    private static readonly MethodInfo StringToLowerMethod =
+        typeof(string).GetMethod(nameof(string.ToLower), Type.EmptyTypes)
+        ?? throw new InvalidOperationException("No se pudo resolver el método string.ToLower().");
+
+    private static readonly MethodInfo StringContainsMethod =
+        typeof(string).GetMethod(nameof(string.Contains), new Type[] { typeof(string) })
+        ?? throw new InvalidOperationException("No se pudo resolver el método string.Contains(string).");
+
     private readonly ApplicationDbContext _context;
 
     /// <summary>
@@ -97,25 +109,14 @@ public class ProductoRepository : IProductoRepository
 
         if (!string.IsNullOrWhiteSpace(busqueda))
         {
-            string[] tokens = busqueda.Trim().ToLower().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            foreach (var token in tokens)
+            string[] tokens = busqueda.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            foreach (string token in tokens)
             {
-                string t = token;
-                if (t == "bomper" || t == "bumper" || t == "bomperes" || t == "bumpers")
+                IReadOnlyList<string> terminosEquivalentes = CollisionTermsNormalizer.GetSynonyms(token);
+                if (terminosEquivalentes.Count > 0)
                 {
-                    query = query.Where(p =>
-                        p.Nombre.ToLower().Contains("bomper") ||
-                        p.Nombre.ToLower().Contains("bumper") ||
-                        p.CodigoParte.ToLower().Contains("bomper") ||
-                        p.CodigoParte.ToLower().Contains("bumper"));
-                }
-                else
-                {
-                    query = query.Where(p =>
-                        p.Nombre.ToLower().Contains(t) ||
-                        p.CodigoParte.ToLower().Contains(t) ||
-                        p.MarcaVehiculo.ToLower().Contains(t) ||
-                        p.MarcaRepuesto.ToLower().Contains(t));
+                    Expression<Func<Producto, bool>> predicado = ConstruirPredicadoBusqueda(terminosEquivalentes);
+                    query = query.Where(predicado);
                 }
             }
         }
@@ -141,7 +142,7 @@ public class ProductoRepository : IProductoRepository
     /// <inheritdoc/>
     public async Task UpdateAsync(Producto producto, CancellationToken cancellationToken = default)
     {
-        var entry = _context.Entry(producto);
+        EntityEntry<Producto> entry = _context.Entry(producto);
         if (entry.State == EntityState.Detached)
         {
             _context.Productos.Update(producto);
@@ -189,5 +190,46 @@ public class ProductoRepository : IProductoRepository
         }
 
         await _context.SaveChangesAsync(cancellationToken);
+    }
+
+    private static Expression<Func<Producto, bool>> ConstruirPredicadoBusqueda(IReadOnlyList<string> terminos)
+    {
+        ParameterExpression parametro = Expression.Parameter(typeof(Producto), "p");
+        Expression? cuerpo = null;
+
+        foreach (string termino in terminos)
+        {
+            ConstantExpression constanteTermino = Expression.Constant(termino);
+            Expression coincidenciaCampos = ConstruirCoincidenciaEnCampos(parametro, constanteTermino);
+            cuerpo = cuerpo == null
+                ? coincidenciaCampos
+                : Expression.OrElse(cuerpo, coincidenciaCampos);
+        }
+
+        return Expression.Lambda<Func<Producto, bool>>(cuerpo ?? Expression.Constant(true), parametro);
+    }
+
+    private static Expression ConstruirCoincidenciaEnCampos(
+        ParameterExpression parametro,
+        ConstantExpression termino)
+    {
+        Expression nombre = ConstruirContainsInsensible(parametro, nameof(Producto.Nombre), termino);
+        Expression codigoParte = ConstruirContainsInsensible(parametro, nameof(Producto.CodigoParte), termino);
+        Expression marcaVehiculo = ConstruirContainsInsensible(parametro, nameof(Producto.MarcaVehiculo), termino);
+        Expression marcaRepuesto = ConstruirContainsInsensible(parametro, nameof(Producto.MarcaRepuesto), termino);
+
+        return Expression.OrElse(
+            Expression.OrElse(nombre, codigoParte),
+            Expression.OrElse(marcaVehiculo, marcaRepuesto));
+    }
+
+    private static Expression ConstruirContainsInsensible(
+        ParameterExpression parametro,
+        string nombrePropiedad,
+        ConstantExpression termino)
+    {
+        MemberExpression propiedad = Expression.Property(parametro, nombrePropiedad);
+        MethodCallExpression propiedadEnMinusculas = Expression.Call(propiedad, StringToLowerMethod);
+        return Expression.Call(propiedadEnMinusculas, StringContainsMethod, termino);
     }
 }

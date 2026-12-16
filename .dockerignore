@@ -1,0 +1,12 @@
+**/.git
+**/.gitignore
+**/.vs
+**/.vscode
+**/bin
+**/obj
+**/TestResults
+*.sql
+*.user
+*.suo
+docker-compose*.yml
+Dockerfile*

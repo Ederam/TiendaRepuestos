@@ -10,20 +10,51 @@ using TiendaRepuestos.Infrastructure.Persistence;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 
+// 0. Puerto dinámico para entornos contenedorizados / Railway
+if (!builder.Environment.IsDevelopment() || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PORT")))
+{
+    string port = Environment.GetEnvironmentVariable("PORT") ?? "8080";
+    builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
+}
+
 // 1. Registro Modularizado de Dependencias por Capas
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
 
-// 2. Política de CORS (Cross-Origin Resource Sharing) para el Frontend Angular
+// 2. Política de CORS (Cross-Origin Resource Sharing) para el Frontend Angular (local y Vercel)
+string[] configuredOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
+    ?? Array.Empty<string>();
+HashSet<string> allowedExactOrigins = new HashSet<string>(configuredOrigins, StringComparer.OrdinalIgnoreCase)
+{
+    "http://localhost:4200",  // Servidor de desarrollo estándar de Angular CLI
+    "https://localhost:4200"
+};
+
 const string FrontendPolicy = "FrontendPolicy";
 builder.Services.AddCors(options =>
 {
     options.AddPolicy(name: FrontendPolicy, policy =>
     {
-        policy.WithOrigins(
-                "http://localhost:4200",  // Servidor de desarrollo estándar de Angular CLI
-                "https://localhost:4200"
-            )
+        policy.SetIsOriginAllowed(origin =>
+            {
+                if (string.IsNullOrWhiteSpace(origin))
+                {
+                    return false;
+                }
+
+                if (allowedExactOrigins.Contains(origin))
+                {
+                    return true;
+                }
+
+                if (!Uri.TryCreate(origin, UriKind.Absolute, out Uri? uri))
+                {
+                    return false;
+                }
+
+                return string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                    && uri.Host.EndsWith(".vercel.app", StringComparison.OrdinalIgnoreCase);
+            })
             .AllowAnyHeader()
             .AllowAnyMethod()
             .AllowCredentials(); // Permite intercambio seguro de encabezados de autorización y cookies
@@ -119,9 +150,8 @@ if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
+    app.UseHttpsRedirection();
 }
-
-app.UseHttpsRedirection();
 
 // 6. Activación de CORS en el Pipeline HTTP
 // NOTA DE ORDEN: Debe ejecutarse antes del middleware de Autenticación y Autorización

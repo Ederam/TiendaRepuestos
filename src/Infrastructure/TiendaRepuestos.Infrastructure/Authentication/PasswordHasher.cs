@@ -17,6 +17,18 @@ public class PasswordHasher : IPasswordHasher
     /// <inheritdoc />
     public bool VerifyPassword(string plainPassword, string passwordHash)
     {
-        return BCrypt.Verify(plainPassword, passwordHash);
+        if (string.IsNullOrWhiteSpace(plainPassword) || string.IsNullOrWhiteSpace(passwordHash))
+        {
+            return false;
+        }
+
+        try
+        {
+            return BCrypt.Verify(plainPassword, passwordHash);
+        }
+        catch (SaltParseException)
+        {
+            return false;
+        }
     }
 }
