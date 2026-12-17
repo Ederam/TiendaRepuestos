@@ -164,18 +164,27 @@ public class ProductosController : ControllerBase
     }
 
     /// <summary>
-    /// carga masiva de repuestos desde un lote de datos, insertando o actualizando según corresponda.
+    /// Carga masiva de repuestos mediante COPY binario nativo y Upsert idempotente por (Código + Origen).
+    /// Restringido exclusivamente al perfil Administrador.
     /// </summary>
     /// <param name="items">Lote de repuestos a procesar.</param>
     /// <param name="cancellationToken">Token de cancelación cooperativa.</param>
     /// <returns>Resultado de la operación de carga masiva.</returns>
     [HttpPost("carga-masiva")]
+    [Authorize(Roles = Roles.Administrador)]
+    [RequestSizeLimit(100_000_000)]
+    [ProducesResponseType(typeof(CargaMasivaResultadoDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> CargaMasiva([FromBody] List<CargaMasivaItemDto> items, CancellationToken cancellationToken)
     {
         if (items == null || items.Count == 0)
+        {
             return BadRequest("El lote de repuestos no puede estar vacío.");
+        }
 
-        var resultado = await _productoService.CargaMasivaAsync(items, cancellationToken);
+        CargaMasivaResultadoDto resultado = await _productoService.CargaMasivaAsync(items, cancellationToken);
         return Ok(resultado);
     }
 }

@@ -2,6 +2,8 @@ namespace TiendaRepuestos.Infrastructure.Persistence.Repositories;
 
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Npgsql;
+using NpgsqlTypes;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -11,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using TiendaRepuestos.Domain.Common;
 using TiendaRepuestos.Domain.Entities;
+using TiendaRepuestos.Domain.Models;
 using TiendaRepuestos.Domain.Ports;
 
 /// <summary>
@@ -190,6 +193,229 @@ public class ProductoRepository : IProductoRepository
         }
 
         await _context.SaveChangesAsync(cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public async Task<ResultadoCargaMasivaLote> EjecutarUpsertMasivoAsync(
+        IReadOnlyCollection<ProductoCargaMasivaRegistro> registros,
+        CancellationToken cancellationToken = default)
+    {
+        if (registros == null || registros.Count == 0)
+        {
+            return new ResultadoCargaMasivaLote(0, 0, 0);
+        }
+
+        string connectionString = _context.Database.GetConnectionString()
+            ?? throw new InvalidOperationException("No se encontró la cadena de conexión de PostgreSQL para ejecutar el COPY binario.");
+
+        const string createTempTableSql = @"
+            CREATE TEMP TABLE tmp_productos_carga (
+                ""Id"" uuid NOT NULL,
+                ""Nombre"" character varying(150) NOT NULL,
+                ""CodigoParte"" character varying(50) NOT NULL,
+                ""Descripcion"" text NOT NULL,
+                ""PrecioVenta"" numeric(18,2) NOT NULL,
+                ""Costo"" numeric(18,2) NOT NULL,
+                ""StockActual"" integer NOT NULL,
+                ""StockMinimo"" integer NOT NULL,
+                ""Estado"" integer NOT NULL,
+                ""Origen"" character varying(50) NOT NULL,
+                ""Ubicacion"" character varying(100) NOT NULL,
+                ""MarcaRepuesto"" character varying(100) NOT NULL,
+                ""MarcaVehiculo"" character varying(100) NOT NULL,
+                ""Condicion"" character varying(50) NOT NULL,
+                ""CategoriaId"" uuid NOT NULL,
+                ""EsPrecioFallback"" boolean NOT NULL
+            ) ON COMMIT DROP;";
+
+        const string copyBinarySql = @"
+            COPY tmp_productos_carga (
+                ""Id"",
+                ""Nombre"",
+                ""CodigoParte"",
+                ""Descripcion"",
+                ""PrecioVenta"",
+                ""Costo"",
+                ""StockActual"",
+                ""StockMinimo"",
+                ""Estado"",
+                ""Origen"",
+                ""Ubicacion"",
+                ""MarcaRepuesto"",
+                ""MarcaVehiculo"",
+                ""Condicion"",
+                ""CategoriaId"",
+                ""EsPrecioFallback""
+            ) FROM STDIN (FORMAT BINARY);";
+
+        const string upsertSql = @"
+            INSERT INTO productos (
+                ""Id"",
+                ""Nombre"",
+                ""CodigoParte"",
+                ""Descripcion"",
+                ""PrecioVenta"",
+                ""Costo"",
+                ""StockActual"",
+                ""StockMinimo"",
+                ""Estado"",
+                ""Origen"",
+                ""Ubicacion"",
+                ""MarcaRepuesto"",
+                ""MarcaVehiculo"",
+                ""Condicion"",
+                ""CategoriaId"",
+                ""Activo""
+            )
+            SELECT
+                t.""Id"",
+                t.""Nombre"",
+                t.""CodigoParte"",
+                t.""Descripcion"",
+                CASE
+                    WHEN p.""Id"" IS NOT NULL AND p.""PrecioVenta"" > 0 AND (t.""PrecioVenta"" <= 0 OR t.""EsPrecioFallback"")
+                        THEN p.""PrecioVenta""
+                    ELSE t.""PrecioVenta""
+                END AS ""PrecioVenta"",
+                CASE
+                    WHEN p.""Id"" IS NOT NULL AND p.""Costo"" > 0 AND (t.""Costo"" <= 0 OR t.""EsPrecioFallback"")
+                        THEN p.""Costo""
+                    ELSE t.""Costo""
+                END AS ""Costo"",
+                t.""StockActual"",
+                t.""StockMinimo"",
+                t.""Estado"",
+                t.""Origen"",
+                CASE
+                    WHEN t.""Ubicacion"" <> '' THEN t.""Ubicacion""
+                    ELSE COALESCE(p.""Ubicacion"", 'BODEGA PRINCIPAL')
+                END AS ""Ubicacion"",
+                CASE
+                    WHEN t.""MarcaRepuesto"" <> '' THEN t.""MarcaRepuesto""
+                    ELSE COALESCE(p.""MarcaRepuesto"", 'GENÉRICO')
+                END AS ""MarcaRepuesto"",
+                CASE
+                    WHEN t.""MarcaVehiculo"" <> '' THEN t.""MarcaVehiculo""
+                    ELSE COALESCE(p.""MarcaVehiculo"", 'MULTIMARCA')
+                END AS ""MarcaVehiculo"",
+                CASE
+                    WHEN t.""Condicion"" <> '' THEN t.""Condicion""
+                    ELSE COALESCE(p.""Condicion"", 'Nuevo')
+                END AS ""Condicion"",
+                CASE
+                    WHEN t.""CategoriaId"" <> '00000000-0000-0000-0000-000000000000'::uuid THEN t.""CategoriaId""
+                    ELSE COALESCE(p.""CategoriaId"", '00000000-0000-0000-0000-000000000000'::uuid)
+                END AS ""CategoriaId"",
+                TRUE
+            FROM tmp_productos_carga t
+            LEFT JOIN productos p
+                ON p.""CodigoParte"" = t.""CodigoParte""
+               AND p.""Origen"" = t.""Origen""
+            ON CONFLICT (""CodigoParte"", ""Origen"") DO UPDATE SET
+                ""Nombre"" = EXCLUDED.""Nombre"",
+                ""Descripcion"" = CASE
+                    WHEN EXCLUDED.""Descripcion"" <> '' THEN EXCLUDED.""Descripcion""
+                    ELSE productos.""Descripcion""
+                END,
+                ""PrecioVenta"" = EXCLUDED.""PrecioVenta"",
+                ""Costo"" = EXCLUDED.""Costo"",
+                ""StockActual"" = EXCLUDED.""StockActual"",
+                ""Estado"" = EXCLUDED.""Estado"",
+                ""Ubicacion"" = EXCLUDED.""Ubicacion"",
+                ""MarcaRepuesto"" = EXCLUDED.""MarcaRepuesto"",
+                ""MarcaVehiculo"" = EXCLUDED.""MarcaVehiculo"",
+                ""Condicion"" = EXCLUDED.""Condicion"",
+                ""CategoriaId"" = EXCLUDED.""CategoriaId"",
+                ""Activo"" = TRUE
+            WHERE
+                productos.""Nombre"" IS DISTINCT FROM EXCLUDED.""Nombre""
+                OR productos.""Descripcion"" IS DISTINCT FROM (
+                    CASE
+                        WHEN EXCLUDED.""Descripcion"" <> '' THEN EXCLUDED.""Descripcion""
+                        ELSE productos.""Descripcion""
+                    END
+                )
+                OR productos.""PrecioVenta"" IS DISTINCT FROM EXCLUDED.""PrecioVenta""
+                OR productos.""Costo"" IS DISTINCT FROM EXCLUDED.""Costo""
+                OR productos.""StockActual"" IS DISTINCT FROM EXCLUDED.""StockActual""
+                OR productos.""Estado"" IS DISTINCT FROM EXCLUDED.""Estado""
+                OR productos.""Ubicacion"" IS DISTINCT FROM EXCLUDED.""Ubicacion""
+                OR productos.""MarcaRepuesto"" IS DISTINCT FROM EXCLUDED.""MarcaRepuesto""
+                OR productos.""MarcaVehiculo"" IS DISTINCT FROM EXCLUDED.""MarcaVehiculo""
+                OR productos.""Condicion"" IS DISTINCT FROM EXCLUDED.""Condicion""
+                OR productos.""CategoriaId"" IS DISTINCT FROM EXCLUDED.""CategoriaId""
+                OR productos.""Activo"" IS DISTINCT FROM TRUE
+            RETURNING (xmax = 0) AS es_insertado;";
+
+        await using NpgsqlConnection connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(cancellationToken);
+
+        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        try
+        {
+            await using (NpgsqlCommand createCmd = new NpgsqlCommand(createTempTableSql, connection, transaction))
+            {
+                await createCmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await using (NpgsqlBinaryImporter importer = await connection.BeginBinaryImportAsync(copyBinarySql, cancellationToken))
+            {
+                foreach (ProductoCargaMasivaRegistro registro in registros)
+                {
+                    await importer.StartRowAsync(cancellationToken);
+                    await importer.WriteAsync(registro.Id, NpgsqlDbType.Uuid, cancellationToken);
+                    await importer.WriteAsync(registro.Nombre, NpgsqlDbType.Varchar, cancellationToken);
+                    await importer.WriteAsync(registro.CodigoParte, NpgsqlDbType.Varchar, cancellationToken);
+                    await importer.WriteAsync(registro.Descripcion, NpgsqlDbType.Text, cancellationToken);
+                    await importer.WriteAsync(registro.PrecioVenta, NpgsqlDbType.Numeric, cancellationToken);
+                    await importer.WriteAsync(registro.Costo, NpgsqlDbType.Numeric, cancellationToken);
+                    await importer.WriteAsync(registro.StockActual, NpgsqlDbType.Integer, cancellationToken);
+                    await importer.WriteAsync(registro.StockMinimo, NpgsqlDbType.Integer, cancellationToken);
+                    await importer.WriteAsync((int)registro.Estado, NpgsqlDbType.Integer, cancellationToken);
+                    await importer.WriteAsync(registro.Origen, NpgsqlDbType.Varchar, cancellationToken);
+                    await importer.WriteAsync(registro.Ubicacion, NpgsqlDbType.Varchar, cancellationToken);
+                    await importer.WriteAsync(registro.MarcaRepuesto, NpgsqlDbType.Varchar, cancellationToken);
+                    await importer.WriteAsync(registro.MarcaVehiculo, NpgsqlDbType.Varchar, cancellationToken);
+                    await importer.WriteAsync(registro.Condicion, NpgsqlDbType.Varchar, cancellationToken);
+                    await importer.WriteAsync(registro.CategoriaId, NpgsqlDbType.Uuid, cancellationToken);
+                    await importer.WriteAsync(registro.EsPrecioFallback, NpgsqlDbType.Boolean, cancellationToken);
+                }
+
+                await importer.CompleteAsync(cancellationToken);
+            }
+
+            int insertados = 0;
+            int actualizados = 0;
+
+            await using (NpgsqlCommand upsertCmd = new NpgsqlCommand(upsertSql, connection, transaction))
+            {
+                upsertCmd.CommandTimeout = 180;
+                await using NpgsqlDataReader reader = await upsertCmd.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    bool esInsertado = reader.GetBoolean(0);
+                    if (esInsertado)
+                    {
+                        insertados++;
+                    }
+                    else
+                    {
+                        actualizados++;
+                    }
+                }
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+
+            int sinCambios = Math.Max(0, registros.Count - insertados - actualizados);
+            return new ResultadoCargaMasivaLote(insertados, actualizados, sinCambios);
+        }
+        catch
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            throw;
+        }
     }
 
     private static Expression<Func<Producto, bool>> ConstruirPredicadoBusqueda(IReadOnlyList<string> terminos)

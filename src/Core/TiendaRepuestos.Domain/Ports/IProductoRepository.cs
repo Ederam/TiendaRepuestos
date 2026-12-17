@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using TiendaRepuestos.Domain.Entities;
+using TiendaRepuestos.Domain.Models;
 
 /// <summary>
 /// Puerto secundario que define las operaciones de persistencia y consulta para la entidad <see cref="Producto"/>.
@@ -96,6 +97,14 @@ public interface IProductoRepository
         IReadOnlyCollection<Producto> nuevosProductos,
         CancellationToken cancellationToken = default);
 
-
-    
+    /// <summary>
+    /// Ejecuta un Upsert masivo de alto rendimiento usando COPY binario nativo de PostgreSQL hacia tabla temporal
+    /// seguido de un único INSERT ... ON CONFLICT dentro de una transacción atómica.
+    /// </summary>
+    /// <param name="registros">Colección deduplicada y normalizada de repuestos a sincronizar.</param>
+    /// <param name="cancellationToken">Token de cancelación cooperativa.</param>
+    /// <returns>Resumen cuantitativo de registros insertados, actualizados y sin cambios.</returns>
+    Task<ResultadoCargaMasivaLote> EjecutarUpsertMasivoAsync(
+        IReadOnlyCollection<ProductoCargaMasivaRegistro> registros,
+        CancellationToken cancellationToken = default);
 }

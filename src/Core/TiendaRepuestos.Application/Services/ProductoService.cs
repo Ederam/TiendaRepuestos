@@ -7,8 +7,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using TiendaRepuestos.Application.Common;
 using TiendaRepuestos.Application.DTOs;
+using TiendaRepuestos.Domain.Constants;
 using TiendaRepuestos.Domain.Entities;
 using TiendaRepuestos.Domain.Enums;
+using TiendaRepuestos.Domain.Models;
 using TiendaRepuestos.Domain.Ports;
 
 /// <summary>
@@ -163,11 +165,13 @@ public class ProductoService
     }
 
     /// <summary>
-    /// Procesa una carga masiva de repuestos realizando un Upsert idempotente mediante la clave compuesta Origen + Código de Parte.
+    /// Procesa una carga masiva de repuestos realizando un Upsert masivo atómico mediante COPY binario
+    /// de PostgreSQL sobre la clave compuesta (CodigoParte, Origen), protegiendo precios reales (&gt; 0)
+    /// frente a valores en cero o fallbacks temporales controlados.
     /// </summary>
     /// <param name="items">Colección de registros entrantes desde archivo.</param>
     /// <param name="cancellationToken">Token de cancelación cooperativa.</param>
-    /// <returns>Resumen del procesamiento con cantidades de creados, actualizados y sin cambios.</returns>
+    /// <returns>Resumen del procesamiento con cantidades de creados, actualizados, sin cambios y omitidos.</returns>
     public async Task<CargaMasivaResultadoDto> CargaMasivaAsync(
         IReadOnlyCollection<CargaMasivaItemDto> items,
         CancellationToken cancellationToken = default)
@@ -177,17 +181,9 @@ public class ProductoService
             return new CargaMasivaResultadoDto(0, 0, 0, 0, 0, new List<string> { "No se proporcionaron registros para procesar." });
         }
 
-        List<string> codigos = items.Select(i => i.CodigoParte).Where(c => !string.IsNullOrWhiteSpace(c)).Distinct().ToList();
-        List<string> origenes = items.Select(i => i.Origen ?? "PROPIO_MACROLATAS").Distinct().ToList();
-
-        IReadOnlyCollection<Producto> existentes = await _repository.ObtenerPorCodigosYOrigenesAsync(codigos, origenes, cancellationToken);
-        Dictionary<string, Producto> mapaExistentes = existentes.ToDictionary(p => GenerarClaveCompuesta(p.Origen, p.CodigoParte));
-
-        int insertados = 0;
-        int actualizados = 0;
-        int sinCambios = 0;
         int omitidos = 0;
-        List<Producto> nuevosParaInsertar = new List<Producto>();
+        int duplicadosConsolidados = 0;
+        Dictionary<string, ProductoCargaMasivaRegistro> registrosPorClave = new Dictionary<string, ProductoCargaMasivaRegistro>(StringComparer.OrdinalIgnoreCase);
 
         foreach (CargaMasivaItemDto item in items)
         {
@@ -197,41 +193,50 @@ public class ProductoService
                 continue;
             }
 
-            string clave = GenerarClaveCompuesta(item.Origen, item.CodigoParte);
+            ProductoCargaMasivaRegistro registro = ConstruirRegistroCargaMasiva(item);
+            string clave = GenerarClaveCompuesta(registro.Origen, registro.CodigoParte);
 
-            if (mapaExistentes.TryGetValue(clave, out Producto? productoExistente))
+            if (registrosPorClave.TryGetValue(clave, out ProductoCargaMasivaRegistro? previo))
             {
-                bool fueModificado = ActualizarProductoExistente(productoExistente, item);
-                if (fueModificado)
-                {
-                    actualizados++;
-                }
-                else
-                {
-                    sinCambios++;
-                }
+                registrosPorClave[clave] = CombinarDuplicadoEnLote(previo, registro);
+                duplicadosConsolidados++;
             }
             else
             {
-                Producto nuevoProducto = CrearNuevoProducto(item);
-                nuevosParaInsertar.Add(nuevoProducto);
-                mapaExistentes.Add(clave, nuevoProducto);
-                insertados++;
+                registrosPorClave.Add(clave, registro);
             }
         }
 
-        await _repository.GuardarCambiosLoteAsync(nuevosParaInsertar, cancellationToken);
+        if (registrosPorClave.Count == 0)
+        {
+            return new CargaMasivaResultadoDto(
+                TotalProcesados: items.Count,
+                Insertados: 0,
+                Actualizados: 0,
+                SinCambios: 0,
+                Omitidos: omitidos,
+                Mensajes: new List<string> { $"No se encontraron registros válidos para importar. Omitidos: {omitidos}." }
+            );
+        }
+
+        List<ProductoCargaMasivaRegistro> loteNormalizado = registrosPorClave.Values.ToList();
+        ResultadoCargaMasivaLote resultadoLote = await _repository.EjecutarUpsertMasivoAsync(loteNormalizado, cancellationToken);
 
         List<string> mensajes = new List<string>
         {
-            $"Proceso completado exitosamente: {insertados} creados, {actualizados} actualizados, {sinCambios} sin cambios, {omitidos} omitidos."
+            $"Carga masiva completada mediante COPY binario: {resultadoLote.Insertados} creados, {resultadoLote.Actualizados} actualizados, {resultadoLote.SinCambios} sin cambios, {omitidos} omitidos."
         };
+
+        if (duplicadosConsolidados > 0)
+        {
+            mensajes.Add($"Se consolidaron {duplicadosConsolidados} filas repetidas por (Código + Origen) dentro del mismo lote.");
+        }
 
         return new CargaMasivaResultadoDto(
             TotalProcesados: items.Count,
-            Insertados: insertados,
-            Actualizados: actualizados,
-            SinCambios: sinCambios,
+            Insertados: resultadoLote.Insertados,
+            Actualizados: resultadoLote.Actualizados,
+            SinCambios: resultadoLote.SinCambios,
             Omitidos: omitidos,
             Mensajes: mensajes
         );
@@ -242,55 +247,113 @@ public class ProductoService
     /// </summary>
     private static string GenerarClaveCompuesta(string? origen, string codigoParte)
     {
-        string origenNormalizado = (origen ?? "PROPIO_MACROLATAS").Trim().ToUpperInvariant();
+        string origenNormalizado = OrigenesInventario.Normalizar(origen);
         string codigoNormalizado = codigoParte.Trim().ToUpperInvariant();
         return $"{origenNormalizado}::{codigoNormalizado}";
     }
 
     /// <summary>
-    /// Aplica la actualización de valores sobre un repuesto ya existente validando si hubo cambios reales.
+    /// Normaliza y sanea un elemento de carga masiva respetando restricciones de longitud y dominio.
     /// </summary>
-    private static bool ActualizarProductoExistente(Producto producto, CargaMasivaItemDto dto)
+    private static ProductoCargaMasivaRegistro ConstruirRegistroCargaMasiva(CargaMasivaItemDto dto)
     {
-        DatosSincronizacionProducto datosSincronizacion = new DatosSincronizacionProducto(
-            Nombre: dto.Nombre,
-            PrecioVenta: dto.PrecioVenta,
-            Costo: dto.Costo,
-            NuevoStock: dto.StockActual,
-            Ubicacion: dto.Ubicacion,
-            Descripcion: dto.Descripcion,
-            MarcaRepuesto: dto.MarcaRepuesto,
-            MarcaVehiculo: dto.MarcaVehiculo
-        );
+        string origenNormalizado = Truncar(OrigenesInventario.Normalizar(dto.Origen), 50);
+        string codigoNormalizado = Truncar(dto.CodigoParte.Trim().ToUpperInvariant(), 50);
+        string nombreNormalizado = Truncar(dto.Nombre.Trim(), 150);
+        string descripcionNormalizada = dto.Descripcion?.Trim() ?? string.Empty;
+        string ubicacionNormalizada = string.IsNullOrWhiteSpace(dto.Ubicacion)
+            ? string.Empty
+            : Truncar(dto.Ubicacion.Trim().ToUpperInvariant(), 100);
+        string marcaRepuestoNormalizada = string.IsNullOrWhiteSpace(dto.MarcaRepuesto)
+            ? string.Empty
+            : Truncar(dto.MarcaRepuesto.Trim(), 100);
+        string marcaVehiculoNormalizada = string.IsNullOrWhiteSpace(dto.MarcaVehiculo)
+            ? string.Empty
+            : Truncar(dto.MarcaVehiculo.Trim(), 100);
+        string condicionNormalizada = string.IsNullOrWhiteSpace(dto.Condicion)
+            ? string.Empty
+            : Truncar(dto.Condicion.Trim(), 50);
 
-        return producto.SincronizarCargaMasiva(datosSincronizacion);
+        decimal precioNormalizado = dto.PrecioVenta < 0m ? 0m : dto.PrecioVenta;
+        decimal costoNormalizado = dto.Costo < 0m ? 0m : dto.Costo;
+        int stockNormalizado = dto.StockActual < 0 ? 0 : dto.StockActual;
+        EstadoProducto estado = InferirEstadoProducto(condicionNormalizada);
+
+        return new ProductoCargaMasivaRegistro(
+            Id: Guid.NewGuid(),
+            Nombre: nombreNormalizado,
+            CodigoParte: codigoNormalizado,
+            Descripcion: descripcionNormalizada,
+            PrecioVenta: precioNormalizado,
+            Costo: costoNormalizado,
+            StockActual: stockNormalizado,
+            StockMinimo: 2,
+            Estado: estado,
+            Origen: origenNormalizado,
+            Ubicacion: ubicacionNormalizada,
+            MarcaRepuesto: marcaRepuestoNormalizada,
+            MarcaVehiculo: marcaVehiculoNormalizada,
+            Condicion: condicionNormalizada,
+            CategoriaId: dto.CategoriaId ?? Guid.Empty,
+            EsPrecioFallback: dto.EsPrecioFallback
+        );
     }
 
     /// <summary>
-    /// Construye una nueva instancia de la entidad Producto aplicando metadatos complementarios sin violar reglas de arquitectura limpia.
+    /// Consolida dos filas con la misma clave (CodigoParte, Origen) dentro de un mismo lote,
+    /// evitando sobrescribir precios reales (&gt; 0) por valores en cero o fallbacks temporales.
     /// </summary>
-    private static Producto CrearNuevoProducto(CargaMasivaItemDto dto)
+    private static ProductoCargaMasivaRegistro CombinarDuplicadoEnLote(
+        ProductoCargaMasivaRegistro previo,
+        ProductoCargaMasivaRegistro entrante)
     {
-        Producto nuevo = new Producto(
-            dto.Nombre,
-            dto.CodigoParte,
-            dto.PrecioVenta,
-            dto.StockActual,
-            2,
-            EstadoProducto.Nuevo,
-            dto.CategoriaId ?? Guid.Empty
-        );
+        bool conservarPrecioPrevio = previo.PrecioVenta > 0m && !previo.EsPrecioFallback && (entrante.PrecioVenta <= 0m || entrante.EsPrecioFallback);
+        decimal precioFinal = conservarPrecioPrevio
+            ? previo.PrecioVenta
+            : (entrante.PrecioVenta > 0m ? entrante.PrecioVenta : previo.PrecioVenta);
 
-        nuevo.AsignarMetadatosCatalogo(
-            dto.Origen,
-            dto.Ubicacion,
-            dto.MarcaRepuesto,
-            dto.MarcaVehiculo,
-            dto.Condicion,
-            dto.Costo,
-            dto.Descripcion
-        );
+        bool esFallbackFinal = conservarPrecioPrevio
+            ? false
+            : (entrante.PrecioVenta > 0m ? entrante.EsPrecioFallback : previo.EsPrecioFallback);
 
-        return nuevo;
+        bool conservarCostoPrevio = previo.Costo > 0m && !previo.EsPrecioFallback && (entrante.Costo <= 0m || entrante.EsPrecioFallback);
+        decimal costoFinal = conservarCostoPrevio
+            ? previo.Costo
+            : (entrante.Costo > 0m ? entrante.Costo : previo.Costo);
+
+        return entrante with
+        {
+            Id = previo.Id,
+            PrecioVenta = precioFinal,
+            Costo = costoFinal,
+            EsPrecioFallback = esFallbackFinal,
+            Descripcion = string.IsNullOrWhiteSpace(entrante.Descripcion) ? previo.Descripcion : entrante.Descripcion,
+            Ubicacion = string.IsNullOrWhiteSpace(entrante.Ubicacion) ? previo.Ubicacion : entrante.Ubicacion,
+            MarcaRepuesto = string.IsNullOrWhiteSpace(entrante.MarcaRepuesto) ? previo.MarcaRepuesto : entrante.MarcaRepuesto,
+            MarcaVehiculo = string.IsNullOrWhiteSpace(entrante.MarcaVehiculo) ? previo.MarcaVehiculo : entrante.MarcaVehiculo,
+            Condicion = string.IsNullOrWhiteSpace(entrante.Condicion) ? previo.Condicion : entrante.Condicion,
+            CategoriaId = entrante.CategoriaId != Guid.Empty ? entrante.CategoriaId : previo.CategoriaId
+        };
+    }
+
+    private static EstadoProducto InferirEstadoProducto(string condicion)
+    {
+        if (string.IsNullOrWhiteSpace(condicion))
+        {
+            return EstadoProducto.Nuevo;
+        }
+
+        if (condicion.StartsWith("SEG", StringComparison.OrdinalIgnoreCase)
+            || condicion.Contains("USAD", StringComparison.OrdinalIgnoreCase))
+        {
+            return EstadoProducto.SegundaMano;
+        }
+
+        return EstadoProducto.Nuevo;
+    }
+
+    private static string Truncar(string valor, int longitudMaxima)
+    {
+        return valor.Length <= longitudMaxima ? valor : valor.Substring(0, longitudMaxima);
     }
 }

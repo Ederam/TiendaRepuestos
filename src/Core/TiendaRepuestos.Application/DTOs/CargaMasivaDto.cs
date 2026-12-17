@@ -18,7 +18,8 @@ public record class CargaMasivaItemDto(
     string? MarcaRepuesto,
     string? MarcaVehiculo,
     string? Condicion,
-    Guid? CategoriaId
+    Guid? CategoriaId,
+    bool EsPrecioFallback = false
 );
 
 /// <summary>

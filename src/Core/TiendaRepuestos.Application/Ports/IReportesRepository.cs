@@ -25,4 +25,11 @@ public interface IReportesRepository
     /// <param name="cancellationToken">Token de cancelación cooperativa.</param>
     /// <returns>Listado ordenado de mayor a menor según unidades comercializadas.</returns>
     Task<IEnumerable<ReporteTopProductoDto>> ObtenerTopProductosMasVendidosAsync(int limite = 5, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Calcula directamente en PostgreSQL las métricas operativas y financieras consolidadas del dashboard.
+    /// </summary>
+    /// <param name="cancellationToken">Token de cancelación cooperativa.</param>
+    /// <returns>Resumen completo de ventas del día, inventario, Top 5, medios de pago y margen estimado.</returns>
+    Task<ReporteDashboardDto> ObtenerDashboardMetricasAsync(CancellationToken cancellationToken = default);
 }
