@@ -12,6 +12,7 @@ using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using TiendaRepuestos.Domain.Common;
+using TiendaRepuestos.Domain.Constants;
 using TiendaRepuestos.Domain.Entities;
 using TiendaRepuestos.Domain.Models;
 using TiendaRepuestos.Domain.Ports;
@@ -66,13 +67,20 @@ public class ProductoRepository : IProductoRepository
     }
 
     /// <inheritdoc/>
-    public async Task<IEnumerable<Producto>> SearchAsync(string searchTerm, CancellationToken cancellationToken = default)
+    public async Task<IEnumerable<Producto>> SearchAsync(
+        string searchTerm,
+        string? origen = null,
+        CancellationToken cancellationToken = default)
     {
+        IQueryable<Producto> query = _context.Productos
+            .AsNoTracking()
+            .Where(p => p.Activo);
+
+        query = AplicarFiltroOrigen(query, origen);
+
         if (string.IsNullOrWhiteSpace(searchTerm))
         {
-            return await _context.Productos
-                .AsNoTracking()
-                .Where(p => p.Activo)
+            return await query
                 .OrderBy(p => p.Nombre)
                 .Take(20)
                 .ToListAsync(cancellationToken);
@@ -80,10 +88,8 @@ public class ProductoRepository : IProductoRepository
 
         string term = searchTerm.Trim().ToUpper();
 
-        return await _context.Productos
-            .AsNoTracking()
-            .Where(p => p.Activo &&
-                       (p.Nombre.ToUpper().Contains(term) || p.CodigoParte.ToUpper().Contains(term)))
+        return await query
+            .Where(p => p.Nombre.ToUpper().Contains(term) || p.CodigoParte.ToUpper().Contains(term))
             .OrderBy(p => p.Nombre)
             .Take(50)
             .ToListAsync(cancellationToken);
@@ -96,6 +102,7 @@ public class ProductoRepository : IProductoRepository
         bool? soloActivos,
         int pageNumber,
         int pageSize,
+        string? origen = null,
         CancellationToken cancellationToken = default)
     {
         IQueryable<Producto> query = _context.Productos.AsNoTracking();
@@ -109,6 +116,8 @@ public class ProductoRepository : IProductoRepository
         {
             query = query.Where(p => p.CategoriaId == categoriaId.Value);
         }
+
+        query = AplicarFiltroOrigen(query, origen);
 
         if (!string.IsNullOrWhiteSpace(busqueda))
         {
@@ -416,6 +425,27 @@ public class ProductoRepository : IProductoRepository
             await transaction.RollbackAsync(cancellationToken);
             throw;
         }
+    }
+
+    private static IQueryable<Producto> AplicarFiltroOrigen(IQueryable<Producto> query, string? origen)
+    {
+        string? origenNormalizado = OrigenesInventario.NormalizarFiltro(origen);
+        if (origenNormalizado is null)
+        {
+            return query;
+        }
+
+        if (OrigenesInventario.EsFiltroPropio(origenNormalizado))
+        {
+            return query.Where(p => p.Origen.ToUpper().StartsWith(OrigenesInventario.PrefijoPropio));
+        }
+
+        if (OrigenesInventario.EsFiltroTerceros(origenNormalizado))
+        {
+            return query.Where(p => !p.Origen.ToUpper().StartsWith(OrigenesInventario.PrefijoPropio));
+        }
+
+        return query.Where(p => p.Origen.ToUpper() == origenNormalizado);
     }
 
     private static Expression<Func<Producto, bool>> ConstruirPredicadoBusqueda(IReadOnlyList<string> terminos)

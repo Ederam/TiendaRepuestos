@@ -35,7 +35,7 @@ public class CrearDetalleVentaDto
 public class CrearVentaDto
 {
     /// <summary>
-    /// Modalidad con la que se efectúa el pago (1: Efectivo, 2: Transferencia, 3: Tarjeta).
+    /// Modalidad con la que se efectúa el pago (1: Efectivo, 2: TarjetaDebito, 3: TarjetaCredito, 4: Transferencia).
     /// </summary>
     public MetodoPago MetodoPago { get; set; }
 

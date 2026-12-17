@@ -38,4 +38,9 @@ public record ConsultaProductosParameters
     /// Filtro opcional por estado activo/inactivo del repuesto.
     /// </summary>
     public bool? SoloActivos { get; init; } = true;
+
+    /// <summary>
+    /// Filtro opcional por origen de inventario (ej. PROPIO_MACROLATAS, EXTERNO_EUROCAR, ALIADO_EUROCAR, PROPIO o TERCEROS).
+    /// </summary>
+    public string? Origen { get; init; }
 }

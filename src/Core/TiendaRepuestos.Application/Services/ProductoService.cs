@@ -55,15 +55,19 @@ public class ProductoService
     }
 
     /// <summary>
-    /// Busca productos mediante coincidencia en nombre o código de parte.
+    /// Busca productos mediante coincidencia en nombre o código de parte, con filtro opcional por origen.
     /// </summary>
     /// <param name="query">Criterio de búsqueda.</param>
+    /// <param name="origen">Filtro opcional por origen de inventario.</param>
     /// <param name="cancellationToken">Token de cancelación cooperativa.</param>
     /// <returns>Colección de repuestos coincidentes.</returns>
-    public async Task<IEnumerable<ProductoResponseDto>> BuscarAsync(string? query, CancellationToken cancellationToken = default)
+    public async Task<IEnumerable<ProductoResponseDto>> BuscarAsync(
+        string? query,
+        string? origen = null,
+        CancellationToken cancellationToken = default)
     {
         string terminoBusqueda = query ?? string.Empty;
-        IEnumerable<Producto> productosObtenidos = await _repository.SearchAsync(terminoBusqueda, cancellationToken);
+        IEnumerable<Producto> productosObtenidos = await _repository.SearchAsync(terminoBusqueda, origen, cancellationToken);
         return productosObtenidos.Select(ProductoResponseDto.FromEntity);
     }
 
@@ -157,6 +161,7 @@ public class ProductoService
             parameters.SoloActivos,
             parameters.PageNumber,
             parameters.PageSize,
+            parameters.Origen,
             cancellationToken);
 
         List<ProductoResponseDto> dtos = items.Select(ProductoResponseDto.FromEntity).ToList();

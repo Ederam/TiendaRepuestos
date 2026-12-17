@@ -2,6 +2,7 @@ namespace TiendaRepuestos.Application.DTOs.Reportes;
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 /// <summary>
 /// Respuesta consolidada de métricas operativas y financieras para el dashboard ejecutivo.
@@ -42,6 +43,139 @@ public record ReporteDashboardDto
     /// Estimación del margen bruto de las ventas del día diferenciando inventario propio frente a terceros.
     /// </summary>
     public ReporteMargenEstimadoHoyDto MargenEstimadoHoy { get; init; } = new ReporteMargenEstimadoHoyDto();
+
+    /// <summary>
+    /// Resumen KPI proyectado en estructura anidada para compatibilidad directa con el frontend Angular.
+    /// </summary>
+    public ReporteDashboardResumenDto Resumen => new ReporteDashboardResumenDto
+    {
+        VentasHoyTotal = TransaccionesHoy,
+        IngresosHoyMonto = IngresosHoy,
+        RepuestosStockCritico = RepuestosBajoMinimo,
+        TotalReferenciasActivas = CatalogoActivo
+    };
+
+    /// <summary>
+    /// Alias estructurado del Top 5 de repuestos vendidos compatible con el contrato del dashboard UI.
+    /// </summary>
+    public IReadOnlyList<ReporteDashboardTopRepuestoUiDto> TopRepuestos => TopRepuestosVendidos
+        .Select(item => new ReporteDashboardTopRepuestoUiDto
+        {
+            ProductoId = item.ProductoId,
+            Codigo = item.CodigoParte,
+            Nombre = item.NombreProducto,
+            Origen = item.Origen,
+            Categoria = item.Categoria,
+            UnidadesVendidas = item.UnidadesVendidas,
+            IngresosGenerados = item.IngresosGenerados
+        })
+        .ToList();
+
+    /// <summary>
+    /// Alias estructurado de la distribución de medios de pago compatible con el contrato del dashboard UI.
+    /// </summary>
+    public IReadOnlyList<ReporteDashboardPagoUiDto> DistribucionPagos => DistribucionPorMedioPago
+        .Select(pago => new ReporteDashboardPagoUiDto
+        {
+            MetodoPago = pago.MetodoPago,
+            CantidadTransacciones = pago.Transacciones,
+            TotalMonto = pago.Monto,
+            Porcentaje = pago.Porcentaje
+        })
+        .ToList();
+}
+
+/// <summary>
+/// Bloque de tarjetas KPI del dashboard compatible con el contrato <c>MetricasResumen</c> del frontend.
+/// </summary>
+public record ReporteDashboardResumenDto
+{
+    /// <summary>
+    /// Número total de ventas completadas hoy.
+    /// </summary>
+    public int VentasHoyTotal { get; init; }
+
+    /// <summary>
+    /// Ingresos monetarios facturados hoy.
+    /// </summary>
+    public decimal IngresosHoyMonto { get; init; }
+
+    /// <summary>
+    /// Repuestos activos en umbral de stock crítico.
+    /// </summary>
+    public int RepuestosStockCritico { get; init; }
+
+    /// <summary>
+    /// Total de referencias activas en el catálogo.
+    /// </summary>
+    public int TotalReferenciasActivas { get; init; }
+}
+
+/// <summary>
+/// Proyección de ítem Top 5 compatible con el contrato <c>RepuestoTopVentas</c> del frontend.
+/// </summary>
+public record ReporteDashboardTopRepuestoUiDto
+{
+    /// <summary>
+    /// Identificador único del producto.
+    /// </summary>
+    public Guid ProductoId { get; init; }
+
+    /// <summary>
+    /// Código SKU o código de parte del repuesto.
+    /// </summary>
+    public string Codigo { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Nombre comercial del repuesto.
+    /// </summary>
+    public string Nombre { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Origen del inventario del repuesto.
+    /// </summary>
+    public string Origen { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Categoría asociada al producto.
+    /// </summary>
+    public string Categoria { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Unidades vendidas acumuladas.
+    /// </summary>
+    public int UnidadesVendidas { get; init; }
+
+    /// <summary>
+    /// Ingresos acumulados generados.
+    /// </summary>
+    public decimal IngresosGenerados { get; init; }
+}
+
+/// <summary>
+/// Proyección de medio de pago compatible con el contrato <c>MetodoPagoDistribucion</c> del frontend.
+/// </summary>
+public record ReporteDashboardPagoUiDto
+{
+    /// <summary>
+    /// Nombre del medio de pago.
+    /// </summary>
+    public string MetodoPago { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Cantidad de transacciones registradas.
+    /// </summary>
+    public int CantidadTransacciones { get; init; }
+
+    /// <summary>
+    /// Monto total facturado en este medio de pago.
+    /// </summary>
+    public decimal TotalMonto { get; init; }
+
+    /// <summary>
+    /// Porcentaje de participación sobre el total facturado.
+    /// </summary>
+    public decimal Porcentaje { get; init; }
 }
 
 /// <summary>

@@ -36,12 +36,16 @@ public interface IProductoRepository
     Task<IEnumerable<Producto>> GetAllAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Busca productos mediante coincidencia en nombre o código de parte.
+    /// Busca productos mediante coincidencia en nombre o código de parte, con filtro opcional por origen.
     /// </summary>
     /// <param name="searchTerm">Criterio textual de búsqueda.</param>
+    /// <param name="origen">Filtro opcional de origen de inventario.</param>
     /// <param name="cancellationToken">Token de cancelación cooperativa.</param>
     /// <returns>Colección de productos encontrados.</returns>
-    Task<IEnumerable<Producto>> SearchAsync(string searchTerm, CancellationToken cancellationToken = default);
+    Task<IEnumerable<Producto>> SearchAsync(
+        string searchTerm,
+        string? origen = null,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Obtiene una lista paginada y filtrada de productos junto con el conteo total de coincidencias.
@@ -51,6 +55,7 @@ public interface IProductoRepository
     /// <param name="soloActivos">Indica si solo deben incluirse productos activos.</param>
     /// <param name="pageNumber">Número de página a consultar.</param>
     /// <param name="pageSize">Cantidad de registros por página.</param>
+    /// <param name="origen">Filtro opcional por origen de inventario.</param>
     /// <param name="cancellationToken">Token de cancelación cooperativa.</param>
     /// <returns>Tupla con los productos de la página y el total absoluto de registros encontrados.</returns>
     Task<(IReadOnlyCollection<Producto> Items, int TotalCount)> ObtenerPaginadoAsync(
@@ -59,6 +64,7 @@ public interface IProductoRepository
         bool? soloActivos,
         int pageNumber,
         int pageSize,
+        string? origen = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>

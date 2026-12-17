@@ -34,9 +34,10 @@ public class ProductosController : ControllerBase
     }
 
     /// <summary>
-    /// Busca repuestos en el inventario por coincidencia en nombre o código de parte.
+    /// Busca repuestos en el inventario por coincidencia en nombre o código de parte, con filtro opcional por origen.
     /// </summary>
     /// <param name="q">Término opcional de búsqueda.</param>
+    /// <param name="origen">Filtro opcional de origen de inventario (ej. PROPIO_MACROLATAS, EXTERNO_EUROCAR, ALIADO_EUROCAR).</param>
     /// <param name="cancellationToken">Token para la cancelación cooperativa de la tarea.</param>
     /// <returns>Colección de repuestos que coinciden con el criterio de búsqueda.</returns>
     [HttpGet]
@@ -45,9 +46,10 @@ public class ProductosController : ControllerBase
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<ActionResult<IEnumerable<ProductoResponseDto>>> Search(
         [FromQuery] string? q,
+        [FromQuery] string? origen,
         CancellationToken cancellationToken)
     {
-        IEnumerable<ProductoResponseDto> resultados = await _productoService.BuscarAsync(q, cancellationToken);
+        IEnumerable<ProductoResponseDto> resultados = await _productoService.BuscarAsync(q, origen, cancellationToken);
         return Ok(resultados);
     }
 

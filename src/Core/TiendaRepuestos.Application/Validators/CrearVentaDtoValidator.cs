@@ -14,7 +14,7 @@ public class CrearVentaDtoValidator : AbstractValidator<CrearVentaDto>
     public CrearVentaDtoValidator()
     {
         RuleFor(x => x.MetodoPago)
-            .IsInEnum().WithMessage("El método de pago especificado no es válido (1: Efectivo, 2: Transferencia, 3: Tarjeta).");
+            .IsInEnum().WithMessage("El método de pago especificado no es válido (1: Efectivo, 2: TarjetaDebito, 3: TarjetaCredito, 4: Transferencia).");
 
         RuleFor(x => x.Detalles)
             .NotNull().WithMessage("La lista de detalles no puede ser nula.")
